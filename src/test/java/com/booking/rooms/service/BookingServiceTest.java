@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.booking.rooms.api.dto.BookingResponse;
 import com.booking.rooms.api.dto.CreateBookingRequest;
 import com.booking.rooms.api.exception.BookingConflictException;
+import com.booking.rooms.api.exception.ForbiddenException;
 import com.booking.rooms.api.exception.InvalidBookingException;
 import com.booking.rooms.api.exception.ResourceNotFoundException;
 import com.booking.rooms.api.mapper.BookingMapper;
@@ -71,7 +72,7 @@ class BookingServiceTest {
             return b;
         });
 
-        BookingResponse response = bookingService.createBooking(request);
+        BookingResponse response = bookingService.createBooking(request, "alice");
 
         assertNotNull(response);
         assertEquals(100L, response.id());
@@ -97,10 +98,10 @@ class BookingServiceTest {
         when(bookingRepository.save(any(Booking.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         BookingResponse first = bookingService.createBooking(
-            new CreateBookingRequest(1L, 4, firstStart, firstEnd)
+            new CreateBookingRequest(1L, 4, firstStart, firstEnd), "alice"
         );
         BookingResponse second = bookingService.createBooking(
-            new CreateBookingRequest(1L, 4, secondStart, secondEnd)
+            new CreateBookingRequest(1L, 4, secondStart, secondEnd), "alice"
         );
 
         assertEquals(firstEnd, second.startTime());
@@ -118,7 +119,7 @@ class BookingServiceTest {
 
         assertThrows(
             BookingConflictException.class,
-            () -> bookingService.createBooking(new CreateBookingRequest(1L, 5, start, end))
+            () -> bookingService.createBooking(new CreateBookingRequest(1L, 5, start, end), "alice")
         );
         verify(bookingRepository, never()).save(any());
     }
@@ -134,7 +135,7 @@ class BookingServiceTest {
 
         assertThrows(
             BookingConflictException.class,
-            () -> bookingService.createBooking(new CreateBookingRequest(1L, 5, start, end))
+            () -> bookingService.createBooking(new CreateBookingRequest(1L, 5, start, end), "alice")
         );
         verify(bookingRepository, never()).save(any());
     }
@@ -150,7 +151,7 @@ class BookingServiceTest {
 
         assertThrows(
             BookingConflictException.class,
-            () -> bookingService.createBooking(new CreateBookingRequest(1L, 5, start, end))
+            () -> bookingService.createBooking(new CreateBookingRequest(1L, 5, start, end), "alice")
         );
         verify(bookingRepository, never()).save(any());
     }
@@ -164,7 +165,7 @@ class BookingServiceTest {
 
         assertThrows(
             InvalidBookingException.class,
-            () -> bookingService.createBooking(new CreateBookingRequest(1L, 11, start, end))
+            () -> bookingService.createBooking(new CreateBookingRequest(1L, 11, start, end), "alice")
         );
         verify(bookingRepository, never()).existsOverlappingBooking(any(), any(), any());
         verify(bookingRepository, never()).save(any());
@@ -177,7 +178,7 @@ class BookingServiceTest {
 
         assertThrows(
             InvalidBookingException.class,
-            () -> bookingService.createBooking(new CreateBookingRequest(1L, 4, start, end))
+            () -> bookingService.createBooking(new CreateBookingRequest(1L, 4, start, end), "alice")
         );
         verify(roomRepository, never()).findByIdForUpdate(any());
     }
@@ -188,7 +189,7 @@ class BookingServiceTest {
 
         assertThrows(
             InvalidBookingException.class,
-            () -> bookingService.createBooking(new CreateBookingRequest(1L, 4, sameTime, sameTime))
+            () -> bookingService.createBooking(new CreateBookingRequest(1L, 4, sameTime, sameTime), "alice")
         );
     }
 
@@ -199,9 +200,10 @@ class BookingServiceTest {
             6,
             Instant.parse("2026-12-10T14:00:00Z"),
             Instant.parse("2026-12-10T15:00:00Z"),
-            FIXED_NOW
+            FIXED_NOW,
+            "alice"
         );
-        setId(upcoming, 10L);
+        setId(upcoming, 1L);
 
         when(roomRepository.existsById(1L)).thenReturn(true);
         when(bookingRepository.findUpcomingBookings(1L, FIXED_NOW)).thenReturn(List.of(upcoming));
@@ -214,29 +216,72 @@ class BookingServiceTest {
     }
 
     @Test
-    void shouldCancelExistingBooking() throws Exception {
+    void shouldThrowNotFoundWhenCancellingUnknownBooking() {
+        when(bookingRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThrows(ResourceNotFoundException.class, () -> bookingService.cancelBooking(99L, "alice", true));
+    }
+    
+    @Test
+    void shouldAllowOwnerToCancelOwnBooking() throws Exception {
         Booking booking = new Booking(
             room,
             4,
             Instant.parse("2026-12-10T14:00:00Z"),
             Instant.parse("2026-12-10T15:00:00Z"),
-            FIXED_NOW
+            FIXED_NOW,
+            "alice"
         );
         setId(booking, 20L);
 
         when(bookingRepository.findById(20L)).thenReturn(Optional.of(booking));
 
-        bookingService.cancelBooking(20L);
+        bookingService.cancelBooking(20L, "alice", false);
 
         verify(bookingRepository).delete(booking);
     }
 
     @Test
-    void shouldThrowNotFoundWhenCancellingUnknownBooking() {
-        when(bookingRepository.findById(99L)).thenReturn(Optional.empty());
+    void shouldThrowForbiddenWhenNonOwnerUserTriesToCancelBooking() throws Exception {
+        Booking booking = new Booking(
+            room,
+            4,
+            Instant.parse("2026-12-10T14:00:00Z"),
+            Instant.parse("2026-12-10T15:00:00Z"),
+            FIXED_NOW,
+            "alice"
+        );
+        setId(booking, 20L);
 
-        assertThrows(ResourceNotFoundException.class, () -> bookingService.cancelBooking(99L));
+        when(bookingRepository.findById(20L)).thenReturn(Optional.of(booking));
+
+        assertThrows(
+            ForbiddenException.class,
+            () -> bookingService.cancelBooking(20L, "bob", false)
+        );
+        verify(bookingRepository, never()).delete(any());
     }
+
+    @Test
+    void shouldAllowAdminToCancelAnotherUserBooking() throws Exception {
+        Booking booking = new Booking(
+            room,
+            4,
+            Instant.parse("2026-12-10T14:00:00Z"),
+            Instant.parse("2026-12-10T15:00:00Z"),
+            FIXED_NOW,
+            "alice"
+        );
+        setId(booking, 20L);
+
+        when(bookingRepository.findById(20L)).thenReturn(Optional.of(booking));
+
+        bookingService.cancelBooking(20L, "admin", true);
+
+        verify(bookingRepository).delete(booking);
+    }    
+    
+    
 
     private static void setId(Object entity, Long id) throws Exception {
         Field idField = entity.getClass().getDeclaredField("id");

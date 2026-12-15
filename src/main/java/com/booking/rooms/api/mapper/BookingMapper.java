@@ -14,9 +14,10 @@ public class BookingMapper {
         int attendeeCount,
         Instant startTime,
         Instant endTime,
-        Instant createdAt
+        Instant createdAt,
+        String createdBy
     ) {
-        return new Booking(room, attendeeCount, startTime, endTime, createdAt);
+        return new Booking(room, attendeeCount, startTime, endTime, createdAt, createdBy);
     }
 
     public BookingResponse toResponse(Booking booking) {
@@ -27,7 +28,8 @@ public class BookingMapper {
             booking.getAttendeeCount(),
             booking.getStartTime(),
             booking.getEndTime(),
-            booking.getCreatedAt()
+            booking.getCreatedAt(),
+            booking.getCreatedBy()
         );
     }
 }

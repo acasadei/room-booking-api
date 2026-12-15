@@ -41,6 +41,9 @@ public class Booking {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+    
+    @Column(name = "created_by", nullable = false, updatable = false, length = 80)
+    private String createdBy;
 
     protected Booking() {
         // Constructeur requis par JPA
@@ -51,13 +54,15 @@ public class Booking {
         int attendeeCount,
         Instant startTime,
         Instant endTime,
-        Instant createdAt
+        Instant createdAt,
+        String createdBy
     ) {
         this.room = room;
         this.attendeeCount = attendeeCount;
         this.startTime = startTime;
         this.endTime = endTime;
         this.createdAt = createdAt;
+        this.createdBy = createdBy;
     }
 
     public Long getId() {
@@ -82,6 +87,10 @@ public class Booking {
 
     public Instant getCreatedAt() {
         return createdAt;
+    }
+    
+    public String getCreatedBy() {
+        return createdBy;
     }
 
     @Override

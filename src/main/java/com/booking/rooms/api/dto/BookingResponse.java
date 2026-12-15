@@ -9,5 +9,6 @@ public record BookingResponse(
     int attendeeCount,
     Instant startTime,
     Instant endTime,
-    Instant createdAt
+    Instant createdAt,
+    String createdBy
 ) {}

@@ -3,6 +3,7 @@ package com.booking.rooms.service;
 import com.booking.rooms.api.dto.BookingResponse;
 import com.booking.rooms.api.dto.CreateBookingRequest;
 import com.booking.rooms.api.exception.BookingConflictException;
+import com.booking.rooms.api.exception.ForbiddenException;
 import com.booking.rooms.api.exception.InvalidBookingException;
 import com.booking.rooms.api.exception.ResourceNotFoundException;
 import com.booking.rooms.api.mapper.BookingMapper;
@@ -38,7 +39,7 @@ public class BookingService {
     }
 
     @Transactional
-    public BookingResponse createBooking(CreateBookingRequest request) {
+    public BookingResponse createBooking(CreateBookingRequest request, String currentUsername) {
         Instant now = Instant.now(clock);
         validateTimeRange(request.startTime(), request.endTime(), now);
 
@@ -70,7 +71,8 @@ public class BookingService {
             request.attendeeCount(),
             request.startTime(),
             request.endTime(),
-            now
+            now,
+            currentUsername
         );
         Booking saved = bookingRepository.save(booking);
         return bookingMapper.toResponse(saved);
@@ -88,11 +90,19 @@ public class BookingService {
     }
 
     @Transactional
-    public void cancelBooking(Long bookingId) {
+    public void cancelBooking(Long bookingId, String currentUsername, boolean isAdmin) {
         Booking booking = bookingRepository.findById(bookingId)
             .orElseThrow(() -> new ResourceNotFoundException(
                 "Réservation introuvable avec l'identifiant " + bookingId
             ));
+
+        boolean isOwner = booking.getCreatedBy().equals(currentUsername);
+        if (!isOwner && !isAdmin) {
+            throw new ForbiddenException(
+                "Vous ne pouvez pas annuler une réservation créée par un autre utilisateur"
+            );
+        }
+
         bookingRepository.delete(booking);
     }
 

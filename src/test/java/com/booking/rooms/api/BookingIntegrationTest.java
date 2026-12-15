@@ -8,14 +8,20 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.booking.rooms.api.controller.AuthController.LoginRequest;
+import com.booking.rooms.api.dto.BookingResponse;
 import com.booking.rooms.api.dto.CreateBookingRequest;
 import com.booking.rooms.api.dto.CreateRoomRequest;
+import com.booking.rooms.api.dto.RoomResponse;
+import com.booking.rooms.security.TestJwtKeys;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Set;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -25,6 +31,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -34,6 +42,14 @@ import org.springframework.test.web.servlet.MvcResult;
 class BookingIntegrationTest {
 
     private static final Instant FIXED_NOW = Instant.parse("2026-12-10T10:00:00Z");
+    
+ // Clé générée en mémoire pour la durée de la JVM de test
+    private static final String TEST_JWT_SECRET = TestJwtKeys.randomHs256Base64();
+
+    @DynamicPropertySource
+    static void registerJwtSecret(DynamicPropertyRegistry registry) {
+        registry.add("security.jwt.secret", () -> TEST_JWT_SECRET);
+    }    
 
     @TestConfiguration
     static class TestClockConfig {
@@ -52,8 +68,11 @@ class BookingIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Test
-    void shouldExecuteFullBookingLifecycleAndHandle400And409() throws Exception {
-        // 1. Créer une salle (201 Created)
+    void shouldExecuteFullBookingLifecycleWithJwtAndHandle400And409() throws Exception {
+        String adminToken = obtainToken("admin", "Admin1234!");
+        String userToken = obtainToken("user", "User1234!");
+
+        // 1. Créer une salle (ADMIN requis -> 201 Created)
         CreateRoomRequest roomRequest = new CreateRoomRequest(
             "Salle Orion",
             8,
@@ -61,6 +80,7 @@ class BookingIntegrationTest {
         );
 
         MvcResult roomResult = mockMvc.perform(post("/api/rooms")
+                .header("Authorization", "Bearer " + adminToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(roomRequest)))
             .andExpect(status().isCreated())
@@ -68,8 +88,10 @@ class BookingIntegrationTest {
             .andExpect(jsonPath("$.capacity", is(8)))
             .andReturn();
 
-        JsonNode roomJson = objectMapper.readTree(roomResult.getResponse().getContentAsString());
-        long roomId = roomJson.get("id").asLong();
+        long roomId = objectMapper.readValue(
+            roomResult.getResponse().getContentAsString(),
+            RoomResponse.class
+        ).id();
 
         // 2. Dépassement de capacité -> 400 Bad Request (ProblemDetail)
         CreateBookingRequest overCapacityRequest = new CreateBookingRequest(
@@ -80,6 +102,7 @@ class BookingIntegrationTest {
         );
 
         mockMvc.perform(post("/api/bookings")
+                .header("Authorization", "Bearer " + userToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(overCapacityRequest)))
             .andExpect(status().isBadRequest())
@@ -91,6 +114,7 @@ class BookingIntegrationTest {
         CreateBookingRequest validBooking = new CreateBookingRequest(roomId, 6, start1, end1);
 
         MvcResult bookingResult = mockMvc.perform(post("/api/bookings")
+                .header("Authorization", "Bearer " + userToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(validBooking)))
             .andExpect(status().isCreated())
@@ -98,9 +122,10 @@ class BookingIntegrationTest {
             .andExpect(jsonPath("$.attendeeCount", is(6)))
             .andReturn();
 
-        long bookingId = objectMapper.readTree(bookingResult.getResponse().getContentAsString())
-            .get("id")
-            .asLong();
+        long bookingId = objectMapper.readValue(
+            bookingResult.getResponse().getContentAsString(),
+            BookingResponse.class
+        ).id();
 
         // 4. Chevauchement de créneau -> 409 Conflict
         CreateBookingRequest overlappingBooking = new CreateBookingRequest(
@@ -111,25 +136,40 @@ class BookingIntegrationTest {
         );
 
         mockMvc.perform(post("/api/bookings")
+                .header("Authorization", "Bearer " + userToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(overlappingBooking)))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.status", is(409)));
 
         // 5. Lister les réservations à venir -> 200 OK
-        mockMvc.perform(get("/api/rooms/{roomId}/bookings", roomId))
+        mockMvc.perform(get("/api/rooms/{roomId}/bookings", roomId)
+                .header("Authorization", "Bearer " + userToken))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$", hasSize(1)))
             .andExpect(jsonPath("$[0].id", is((int) bookingId)));
 
-        // 6. Annuler la réservation -> 204 No Content
-        mockMvc.perform(delete("/api/bookings/{bookingId}", bookingId))
+        // 6. Annuler sa propre réservation -> 204 No Content
+        mockMvc.perform(delete("/api/bookings/{bookingId}", bookingId)
+                .header("Authorization", "Bearer " + userToken))
             .andExpect(status().isNoContent());
 
         // 7. Le créneau est de nouveau libre -> 201 Created
         mockMvc.perform(post("/api/bookings")
+                .header("Authorization", "Bearer " + userToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(validBooking)))
             .andExpect(status().isCreated());
+    }
+
+    private String obtainToken(String username, String password) throws Exception {
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new LoginRequest(username, password))))
+            .andExpect(status().isOk())
+            .andReturn();
+
+        JsonNode json = objectMapper.readTree(loginResult.getResponse().getContentAsString());
+        return json.get("token").asText();
     }
 }
